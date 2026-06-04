@@ -1,0 +1,479 @@
+# ================================================================
+# SMART EV CHARGING AND V2G FOR GERMAN SOLAR HOUSEHOLDS
+# Cities: Munich, Berlin and Hamburg
+#
+# Scenarios:
+# 1. Unmanaged charging immediately after arrival
+# 2. Smart charging during low-price or high-PV hours
+# 3. V2G discharge during peak-price hours
+#
+# Prototype note:
+# Synthetic profiles are used for a reproducible first model.
+# Replace tariffs with cited SMARD data for your final report.
+# ================================================================
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+plt.style.use("seaborn-v0_8-whitegrid")
+
+# ================================================================
+# CONFIGURATION
+# ================================================================
+
+HOURS = 8760
+TIME = pd.date_range("2030-01-01", periods=HOURS, freq="h")
+
+ANNUAL_HOUSEHOLD_LOAD_KWH = 4500
+PV_SIZE_KWP = 6
+FEED_IN_TARIFF_EUR_KWH = 0.08
+GRID_EMISSIONS_KG_KWH = 0.32
+
+EV_BATTERY_KWH = 60
+EV_MIN_SOC = 0.20
+EV_TARGET_SOC = 0.80
+EV_INITIAL_SOC = 0.55
+EV_CHARGER_KW = 11
+SMART_GRID_CHARGE_LIMIT_KW = 4.6
+EV_CHARGE_EFF = 0.92
+EV_DISCHARGE_EFF = 0.92
+EV_DAILY_DISTANCE_KM = 38
+EV_CONSUMPTION_KWH_KM = 0.18
+EV_DEGRADATION_COST_EUR_KWH = 0.06
+
+CITY_CONFIG = {
+    "Munich": {"pv_yield": 1050, "cloud": 0.92, "phase": 0.0},
+    "Berlin": {"pv_yield": 980, "cloud": 0.88, "phase": 0.4},
+    "Hamburg": {"pv_yield": 900, "cloud": 0.82, "phase": 0.8},
+}
+
+# ================================================================
+# CREATE HOURLY PROFILES
+# ================================================================
+
+def create_household_profile(city):
+    """Create hourly load, solar-PV and dynamic-tariff profiles."""
+    cfg = CITY_CONFIG[city]
+    rng = np.random.default_rng(100 + list(CITY_CONFIG).index(city))
+
+    hour = TIME.hour.to_numpy()
+    day = TIME.dayofyear.to_numpy()
+    weekday = TIME.dayofweek.to_numpy()
+
+    # Household energy demand
+    morning = 0.42 * np.exp(-0.5 * ((hour - 7) / 2.0) ** 2)
+    evening = 0.95 * np.exp(-0.5 * ((hour - 19) / 3.0) ** 2)
+    winter = 1 + 0.20 * np.cos(2 * np.pi * (day - 15) / 365)
+    weekend = np.where(weekday >= 5, 1.08, 1.0)
+
+    load = (0.34 + morning + evening) * winter * weekend
+    load *= rng.normal(1.0, 0.07, HOURS)
+    load *= ANNUAL_HOUSEHOLD_LOAD_KWH / load.sum()
+
+    # Rooftop solar-PV generation
+    daylight = np.maximum(0, np.sin(np.pi * (hour - 6) / 14))
+    season = np.maximum(0.06, np.sin(np.pi * (day - 20) / 365))
+    cloud = np.clip(
+        rng.normal(cfg["cloud"], 0.20, HOURS),
+        0.18,
+        1.20,
+    )
+
+    pv = daylight * season * cloud
+    pv *= (PV_SIZE_KWP * cfg["pv_yield"]) / pv.sum()
+
+    # Synthetic dynamic retail tariff for prototype testing
+    evening_price = 0.13 * np.exp(-0.5 * ((hour - 19) / 2.5) ** 2)
+    solar_discount = -0.05 * np.exp(-0.5 * ((hour - 13) / 3.0) ** 2)
+    seasonal_price = 0.03 * np.cos(2 * np.pi * (day - 15) / 365)
+
+    tariff = 0.28 + evening_price + solar_discount + seasonal_price
+    tariff += 0.015 * np.sin(2 * np.pi * day / 9 + cfg["phase"])
+    tariff = np.clip(tariff, 0.16, 0.52)
+
+    return pd.DataFrame(
+        {"load": load, "pv": pv, "tariff": tariff},
+        index=TIME,
+    )
+
+
+def plugged_in(hour):
+    """Residential assumption: EV remains home from 18:00 to 07:00."""
+    return hour >= 18 or hour < 7
+
+# ================================================================
+# SIMULATE CHARGING STRATEGIES
+# ================================================================
+
+def simulate_ev_strategy(profile, strategy):
+    """Simulate unmanaged, smart-charging or V2G operation."""
+    soc = EV_INITIAL_SOC * EV_BATTERY_KWH
+    max_soc = EV_TARGET_SOC * EV_BATTERY_KWH
+    min_soc = EV_MIN_SOC * EV_BATTERY_KWH
+
+    daily_drive_kwh = EV_DAILY_DISTANCE_KM * EV_CONSUMPTION_KWH_KM
+    low_price = profile["tariff"].quantile(0.35)
+    peak_price = profile["tariff"].quantile(0.85)
+
+    rows = []
+    departure_soc_values = []
+
+    charging_cost = 0
+    degradation_cost = 0
+    pv_used_total = 0
+    grid_import_total = 0
+    grid_export_total = 0
+    bill_total = 0
+
+    for timestamp, row in profile.iterrows():
+        hour = timestamp.hour
+        load = float(row["load"])
+        pv = float(row["pv"])
+        tariff = float(row["tariff"])
+
+        # Record SOC before the daily journey
+        if hour == 7:
+            departure_soc_values.append(100 * soc / EV_BATTERY_KWH)
+            soc = max(min_soc, soc - daily_drive_kwh)
+
+        # Positive value: EV charging
+        # Negative value: EV discharging to household through V2G
+        ev_power = 0
+
+        if plugged_in(hour):
+            energy_needed = max(0, max_soc - soc)
+            solar_surplus = max(0, pv - load)
+            hours_to_departure = (7 - hour) % 24 or 24
+
+            forced_charge = energy_needed > (
+                max(0, hours_to_departure - 1)
+                * SMART_GRID_CHARGE_LIMIT_KW
+                * EV_CHARGE_EFF
+            )
+
+            if strategy == "unmanaged":
+                ev_power = min(
+                    EV_CHARGER_KW,
+                    energy_needed / EV_CHARGE_EFF,
+                )
+
+            elif strategy in ["smart", "v2g"]:
+                # Charge when solar is available, prices are low,
+                # or charging is required to meet the departure target.
+                if solar_surplus > 0 or tariff <= low_price or forced_charge:
+                    controlled_limit = min(
+                        EV_CHARGER_KW,
+                        max(SMART_GRID_CHARGE_LIMIT_KW, solar_surplus),
+                    )
+
+                    ev_power = min(
+                        controlled_limit,
+                        energy_needed / EV_CHARGE_EFF,
+                    )
+
+                # Discharge only to serve household demand.
+                # This avoids unrealistic electricity-market export revenue.
+                if strategy == "v2g" and tariff >= peak_price:
+                    future_charge_room = (
+                        max(0, hours_to_departure - 1)
+                        * EV_CHARGER_KW
+                        * EV_CHARGE_EFF
+                    )
+
+                    safe_floor = max(
+                        min_soc,
+                        max_soc - future_charge_room,
+                    )
+
+                    available = max(0, soc - safe_floor)
+                    household_deficit = max(0, load - pv)
+
+                    ev_power = -min(
+                        EV_CHARGER_KW,
+                        household_deficit,
+                        available * EV_DISCHARGE_EFF,
+                    )
+
+        if ev_power >= 0:
+            soc += ev_power * EV_CHARGE_EFF
+            charging_cost += ev_power * tariff
+
+        else:
+            ev_output = -ev_power
+            soc -= ev_output / EV_DISCHARGE_EFF
+            charging_cost -= ev_output * tariff
+            degradation_cost += (
+                ev_output * EV_DEGRADATION_COST_EUR_KWH
+            )
+
+        soc = np.clip(soc, min_soc, max_soc)
+
+        net_demand = load + ev_power - pv
+        grid_import = max(0, net_demand)
+        grid_export = max(0, -net_demand)
+
+        pv_used = min(
+            pv,
+            load + max(0, ev_power),
+        )
+
+        grid_import_total += grid_import
+        grid_export_total += grid_export
+        pv_used_total += pv_used
+
+        bill_total += (
+            grid_import * tariff
+            - grid_export * FEED_IN_TARIFF_EUR_KWH
+        )
+
+        rows.append({
+            "timestamp": timestamp,
+            "load_kwh": load,
+            "pv_kwh": pv,
+            "tariff_eur_kwh": tariff,
+            "ev_power_kw": ev_power,
+            "ev_soc_pct": 100 * soc / EV_BATTERY_KWH,
+            "grid_import_kwh": grid_import,
+            "grid_export_kwh": grid_export,
+        })
+
+    hourly = pd.DataFrame(rows).set_index("timestamp")
+
+    metrics = {
+        "annual_household_energy_cost_eur": bill_total,
+        "ev_charging_cost_eur": charging_cost,
+        "peak_grid_demand_kw": hourly["grid_import_kwh"].max(),
+        "pv_self_consumption_pct": (
+            100 * pv_used_total / profile["pv"].sum()
+        ),
+        "grid_import_kwh": grid_import_total,
+        "grid_export_kwh": grid_export_total,
+        "ev_soc_at_departure_pct": np.mean(departure_soc_values),
+        "battery_degradation_cost_eur": degradation_cost,
+        "co2_emissions_kg": (
+            grid_import_total * GRID_EMISSIONS_KG_KWH
+        ),
+    }
+
+    return metrics, hourly
+
+# ================================================================
+# RUN THREE-CITY ANALYSIS
+# ================================================================
+
+result_rows = []
+hourly_results = {}
+
+for city in CITY_CONFIG:
+    profile = create_household_profile(city)
+    city_results = {}
+
+    for strategy in ["unmanaged", "smart", "v2g"]:
+        metrics, hourly = simulate_ev_strategy(profile, strategy)
+
+        city_results[strategy] = metrics
+        hourly_results[(city, strategy)] = hourly
+
+    unmanaged = city_results["unmanaged"]
+    smart = city_results["smart"]
+
+    for strategy, metrics in city_results.items():
+        record = {"city": city, "strategy": strategy}
+        record.update(metrics)
+
+        record["peak_reduction_pct"] = 100 * (
+            unmanaged["peak_grid_demand_kw"]
+            - metrics["peak_grid_demand_kw"]
+        ) / unmanaged["peak_grid_demand_kw"]
+
+        record["co2_reduction_kg"] = (
+            unmanaged["co2_emissions_kg"]
+            - metrics["co2_emissions_kg"]
+        )
+
+        record["net_v2g_benefit_after_degradation_eur"] = (
+            smart["annual_household_energy_cost_eur"]
+            - metrics["annual_household_energy_cost_eur"]
+            - metrics["battery_degradation_cost_eur"]
+            if strategy == "v2g"
+            else 0
+        )
+
+        result_rows.append(record)
+
+results = pd.DataFrame(result_rows)
+
+numeric_columns = results.select_dtypes(
+    include=np.number
+).columns
+
+results[numeric_columns] = results[numeric_columns].round(2)
+
+print("\nSMART EV CHARGING AND V2G RESULTS\n")
+print(results.to_string(index=False))
+
+results.to_csv(
+    "smart_ev_v2g_german_households.csv",
+    index=False,
+)
+
+# ================================================================
+# CHART 1: ANNUAL COST COMPARISON
+# ================================================================
+
+cost_table = results.pivot(
+    index="city",
+    columns="strategy",
+    values="annual_household_energy_cost_eur",
+)
+
+cost_table.plot(
+    kind="bar",
+    figsize=(10, 5),
+    color=["tab:red", "tab:blue", "tab:green"],
+)
+
+plt.title("Annual Household Energy Cost by Charging Strategy")
+plt.ylabel("EUR/year")
+plt.xlabel("German city")
+plt.xticks(rotation=0)
+plt.tight_layout()
+plt.show()
+
+# ================================================================
+# CHART 2: PEAK GRID-DEMAND COMPARISON
+# ================================================================
+
+peak_table = results.pivot(
+    index="city",
+    columns="strategy",
+    values="peak_grid_demand_kw",
+)
+
+peak_table.plot(
+    kind="bar",
+    figsize=(10, 5),
+    color=["tab:red", "tab:blue", "tab:green"],
+)
+
+plt.title("Peak Grid Demand by Charging Strategy")
+plt.ylabel("Peak demand (kW)")
+plt.xlabel("German city")
+plt.xticks(rotation=0)
+plt.tight_layout()
+plt.show()
+
+# ================================================================
+# CHART 3: MUNICH WEEKLY EV-POWER COMPARISON
+# ================================================================
+
+week = slice("2030-05-01", "2030-05-07 23:00")
+
+plt.figure(figsize=(14, 5))
+
+for strategy, color in zip(
+    ["unmanaged", "smart", "v2g"],
+    ["tab:red", "tab:blue", "tab:green"],
+):
+    hourly = hourly_results[("Munich", strategy)].loc[week]
+
+    plt.plot(
+        hourly.index,
+        hourly["ev_power_kw"],
+        label=strategy,
+        color=color,
+    )
+
+plt.axhline(0, color="black", linewidth=0.8)
+plt.title("Munich EV Charging and V2G Power")
+plt.ylabel("EV power (kW)")
+plt.xlabel("Date")
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+# ================================================================
+# CHART 4: MUNICH WEEKLY SOC COMPARISON
+# ================================================================
+
+plt.figure(figsize=(14, 5))
+
+for strategy, color in zip(
+    ["unmanaged", "smart", "v2g"],
+    ["tab:red", "tab:blue", "tab:green"],
+):
+    hourly = hourly_results[("Munich", strategy)].loc[week]
+
+    plt.plot(
+        hourly.index,
+        hourly["ev_soc_pct"],
+        label=strategy,
+        color=color,
+    )
+
+plt.axhline(
+    EV_TARGET_SOC * 100,
+    color="black",
+    linestyle="--",
+    label="Target SOC",
+)
+
+plt.title("Munich EV State of Charge")
+plt.ylabel("SOC (%)")
+plt.xlabel("Date")
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+# ================================================================
+# CHART 5: MUNICH SOLAR PV AND HOUSEHOLD LOAD
+# ================================================================
+
+munich_profile = create_household_profile("Munich").loc[week]
+
+plt.figure(figsize=(14, 5))
+
+plt.plot(
+    munich_profile.index,
+    munich_profile["load"],
+    label="Household load",
+)
+
+plt.plot(
+    munich_profile.index,
+    munich_profile["pv"],
+    label="Rooftop solar PV",
+)
+
+plt.title("Munich Household Load and Solar-PV Generation")
+plt.ylabel("Energy (kWh)")
+plt.xlabel("Date")
+plt.legend()
+plt.tight_layout()
+plt.show()
+
+# ================================================================
+# CHART 6: NET V2G BENEFIT AFTER BATTERY DEGRADATION
+# ================================================================
+
+v2g_only = results[results["strategy"] == "v2g"]
+
+plt.figure(figsize=(8, 5))
+
+plt.bar(
+    v2g_only["city"],
+    v2g_only["net_v2g_benefit_after_degradation_eur"],
+    color="tab:green",
+)
+
+plt.title("Net V2G Benefit After Battery-Degradation Cost")
+plt.ylabel("EUR/year")
+plt.xlabel("German city")
+plt.tight_layout()
+plt.show()
+
+print("\nSaved file: smart_ev_v2g_german_households.csv")
+print("\nFinal report upgrade:")
+print("Replace synthetic tariffs with cited SMARD data.")
+print("Explain all assumptions and add sensitivity analysis.")

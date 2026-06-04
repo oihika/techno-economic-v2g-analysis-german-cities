@@ -1,0 +1,10 @@
+city,strategy,annual_household_energy_cost_eur,ev_charging_cost_eur,peak_grid_demand_kw,pv_self_consumption_pct,grid_import_kwh,grid_export_kwh,ev_soc_at_departure_pct,battery_degradation_cost_eur,co2_emissions_kg,peak_reduction_pct,co2_reduction_kg,net_v2g_benefit_after_degradation_eur
+Munich,unmanaged,1527.46,1057.13,11.27,33.37,5127.5,4197.5,80.0,0.0,1640.8,0.0,0.0,0.0
+Munich,smart,1327.99,858.22,5.22,33.4,5118.21,4195.65,80.0,0.0,1637.83,53.71,2.97,0.0
+Munich,v2g,1239.38,758.25,5.22,32.8,5297.74,4233.77,80.0,48.29,1695.28,53.71,-54.48,40.32
+Berlin,unmanaged,1573.32,1057.11,11.27,34.95,5175.14,3825.14,80.0,0.0,1656.04,0.0,0.0,0.0
+Berlin,smart,1366.06,850.04,5.21,34.96,5167.06,3824.49,80.0,0.0,1653.46,53.76,2.58,0.0
+Berlin,v2g,1277.5,752.17,5.21,34.43,5341.48,3855.8,80.0,48.9,1709.27,53.76,-53.23,39.66
+Hamburg,unmanaged,1629.47,1057.02,11.3,36.86,5239.52,3409.52,80.0,0.0,1676.65,0.0,0.0,0.0
+Hamburg,smart,1407.27,834.92,5.2,36.87,5231.75,3409.18,80.0,0.0,1674.16,54.03,2.49,0.0
+Hamburg,v2g,1328.13,749.65,5.2,36.48,5399.86,3429.85,80.0,50.2,1727.95,54.03,-51.31,28.94
