@@ -1,4 +1,5 @@
-Smart-EV-Charging-and-V2G-Integration-for-German-Solar-Households
+📌 Project Title  
+Techno-Economic Analysis of Smart EV Charging and Vehicle-to-Grid Integration for German Solar Households
 
 Python simulation for German solar household EV energy management with unmanaged charging, smart charging, vehicle-to-grid operation, SOC tracking, PV self-consumption, peak demand reduction, CO2 emissions, battery degradation cost, V2G benefit analysis, and IEEE-style report outputs.
 
@@ -12,8 +13,6 @@ The model analyzes rooftop solar PV generation, household electricity demand, EV
 
 The objective is to compare unmanaged charging, smart charging, and V2G strategies for German households and identify how EV flexibility can reduce energy cost, improve PV utilization, and support the electricity grid.
 
-📌 Project Title  
-Techno-Economic Analysis of Smart EV Charging and Vehicle-to-Grid Integration for German Solar Households
 
 📊 System Architecture  
 🌍 German City Solar Resource Assumption  
