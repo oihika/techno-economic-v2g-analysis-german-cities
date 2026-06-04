@@ -156,5 +156,3 @@ This project is licensed under the MIT License.
 About  
 A Python-based techno-economic simulation of smart EV charging and vehicle-to-grid integration for German solar households, featuring rooftop PV generation, household load modeling, EV SOC tracking, unmanaged charging, smart charging, V2G operation, peak demand reduction, CO2 emissions, degradation cost, net V2G benefit, and IEEE-style report outputs.  
 
-        ↓  
-✅ Smart EV Charging and V2G Optimization for German Solar Households
